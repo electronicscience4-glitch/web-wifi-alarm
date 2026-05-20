@@ -1,0 +1,286 @@
+
+#if !(defined(ARDUINO_RASPBERRY_PI_PICO_W))
+#error For RASPBERRY_PI_PICO_W only
+#endif
+#define _RP2040W_AWS_LOGLEVEL_ 1
+// Pin definitions for sensors
+#define SOIL_MOISTURE_PIN  26    // GP26 - Analog input for soil moisture
+#define LIGHT_SENSOR_PIN   27   // GP27 - Analog input for light sensor
+#define MOTION_SENSOR_PIN  28    // GP28 - Digital input for motion sensor
+#define SOUND_SENSOR_PIN   29   // GP29 - Analog input for sound sensor
+
+#include <pico/cyw43_arch.h>
+#include <AsyncWebServer_RP2040W.h>
+#include "page.h"          // Include the HTML page file
+
+char ssid[] = "your network SSID";
+char pass[] = "your network password";
+
+int status = WL_IDLE_STATUS;
+AsyncWebServer server(80);
+struct SensorData {         // Sensor data structure
+  int soilMoistureValue;     // Soil Moisture
+  char soilMoistureStatus[20];
+  int lightValue;            // Light Sensor
+  char lightStatus[20];
+  bool motionDetected;       // Motion Sensor
+  char motionStatus[20];
+  int soundLevel;            // Sound Sensor
+  char soundStatus[20];
+};
+SensorData sensorData;
+uint32_t pageCount = 0;   // System variables
+uint32_t maxfreeHeap = 0;
+uint32_t minFreeHeap = 0xFFFFFFFF;
+
+#define BUFFER_SIZE 2048
+char temp[BUFFER_SIZE];
+// Function to read soil moisture sensor
+void readSoilMoisture() {
+  // Read analog value (0-1023 on Pico W ADC)
+  int rawValue = analogRead(SOIL_MOISTURE_PIN);
+  // Convert to percentage (0-100%)
+  sensorData.soilMoistureValue = map(rawValue, 0, 1023, 0, 100);
+  // Determine status based on moisture level
+  if (sensorData.soilMoistureValue < 30) {
+    strcpy(sensorData.soilMoistureStatus, " Too Dry");
+  } else if (sensorData.soilMoistureValue < 60) {
+    strcpy(sensorData.soilMoistureStatus, " Optimal");
+  } else {
+    strcpy(sensorData.soilMoistureStatus, "Too Wet");
+  }
+}// Function to read light sensor
+void readLightSensor() {
+  int rawValue = analogRead(LIGHT_SENSOR_PIN); // Read analog value
+  // Convert to lux (simulated)
+  // Actual conversion depends on your specific light sensor
+  sensorData.lightValue = map(rawValue, 0, 1023, 0, 1000);
+  // Determine status
+  if (sensorData.lightValue < 100) {
+    strcpy(sensorData.lightStatus, " Dark");
+  } else if (sensorData.lightValue < 500) {
+    strcpy(sensorData.lightStatus, " Normal");
+  } else {
+    strcpy(sensorData.lightStatus, " Bright");
+  }
+}// Function to read motion sensor
+void readMotionSensor() {
+  // Read digital input
+  sensorData.motionDetected = digitalRead(MOTION_SENSOR_PIN);
+  if (sensorData.motionDetected) {
+    strcpy(sensorData.motionStatus, " Motion Detected!");
+  } else {
+    strcpy(sensorData.motionStatus, " No Motion");
+  }
+}// Function to read sound sensor
+void readSoundSensor() {
+  // Read analog value
+  int rawValue = analogRead(SOUND_SENSOR_PIN);
+  // Convert to decibels (simulated)
+  // Actual conversion depends on your specific sound sensor
+  sensorData.soundLevel = map(rawValue, 0, 1023, 30, 120);
+  // Determine status
+  if (sensorData.soundLevel < 50) {
+    strcpy(sensorData.soundStatus, " Quiet");
+  } else if (sensorData.soundLevel < 80) {
+    strcpy(sensorData.soundStatus, "Normal");
+  } else {
+    strcpy(sensorData.soundStatus, "Loud");
+  }
+}// Function to read all sensors
+void readAllSensors() {
+  readSoilMoisture();
+  readLightSensor();
+  readMotionSensor();
+  readSoundSensor();
+
+  Serial.println("=== Sensor Readings ===");
+  Serial.print("Soil Moisture: ");
+  Serial.print(sensorData.soilMoistureValue);
+  Serial.print("% - ");
+  Serial.println(sensorData.soilMoistureStatus);
+
+  Serial.print("Light: ");
+  Serial.print(sensorData.lightValue);
+  Serial.print(" Lux - ");
+  Serial.println(sensorData.lightStatus);
+
+  Serial.print("Motion: ");
+  Serial.println(sensorData.motionStatus);
+
+  Serial.print("Sound: ");
+  Serial.print(sensorData.soundLevel);
+  Serial.print(" dB - ");
+  Serial.println(sensorData.soundStatus);
+  Serial.println("=====================");
+}// Handle root URL
+void handleRoot(AsyncWebServerRequest *request) {
+  digitalWrite(LED_BUILTIN, HIGH);
+  readAllSensors(); // Update sensor readings
+  // Update memory statistics
+  uint32_t curFreeHeap = rp2040.getFreeHeap();
+  if (maxfreeHeap < curFreeHeap) maxfreeHeap = curFreeHeap;
+  if (minFreeHeap > curFreeHeap) minFreeHeap = curFreeHeap;
+  // Calculate uptime
+  int sec = millis() / 1000;
+  int min = sec / 60;
+  int hr = min / 60;
+  int day = hr / 24;
+  // Get WiFi information
+  String wifiSSID = WiFi.SSID();
+  IPAddress ip = WiFi.localIP();
+  String ipStr = ip.toString();
+  // Prepare motion value for display
+  char motionValue[20];
+  if (sensorData.motionDetected) {
+    strcpy(motionValue, "ACTIVE");
+  } else {
+    strcpy(motionValue, "INACTIVE");
+  }
+  // Format the HTML page with sensor data
+  snprintf(temp, BUFFER_SIZE - 1, page_html,
+           // Soil Moisture
+  String(sensorData.soilMoistureValue).c_str(),
+  sensorData.soilMoistureStatus,
+           // Light Sensor
+  String(sensorData.lightValue).c_str(),
+  sensorData.lightStatus,
+    motionValue,  // Motion Sensor
+    sensorData.motionStatus,
+    String(sensorData.soundLevel).c_str(),  // Sound Sensor
+    sensorData.soundStatus,
+     day, hr % 24, min % 60, sec % 60, // System Information
+    wifiSSID.c_str(),
+    ipStr.c_str(),
+    curFreeHeap,
+   ++pageCount);
+  request->send(200, "text/html", temp);
+  digitalWrite(LED_BUILTIN, LOW);
+}// Handle 404 - Not Found
+void handleNotFound(AsyncWebServerRequest *request) {
+  digitalWrite(LED_BUILTIN, HIGH);
+  String message = "Page Not Found\n\n";
+  message += "URI: ";
+  message += request->url();
+  message += "\nMethod: ";
+  message += (request->method() == HTTP_GET) ? "GET" : "POST";
+  message += "\n";
+  request->send(404, "text/plain", message);
+  digitalWrite(LED_BUILTIN, LOW);
+}
+void printWifiStatus() {// Print WiFi status
+  Serial.print("SSID: ");
+  Serial.println(WiFi.SSID());
+  IPAddress ip = WiFi.localIP();
+  Serial.print("Local IP Address: ");
+  Serial.println(ip);
+  // Get country code
+  uint32_t myCountryCode = cyw43_arch_get_country_code();
+  char countryCode[3] = { 0, 0, 0 };
+  countryCode[0] = myCountryCode & 0xFF;
+  countryCode[1] = (myCountryCode >> 8) & 0xFF;
+  Serial.print("Country code: ");
+  Serial.println(countryCode);
+}
+void setup() {  
+  pinMode(LED_BUILTIN, OUTPUT);
+  digitalWrite(LED_BUILTIN, LOW);
+  pinMode(SOIL_MOISTURE_PIN, INPUT);
+  pinMode(LIGHT_SENSOR_PIN, INPUT);
+  pinMode(MOTION_SENSOR_PIN, INPUT);
+  pinMode(SOUND_SENSOR_PIN, INPUT);
+  // Initialize analog pins
+  analogReadResolution(10);  // Set ADC to 10-bit resolution (0-1023)
+  Serial.begin(115200);      // Start serial
+  while (!Serial && millis() < 5000)
+    ; 
+  delay(200);
+  // Initialize sensor data
+  memset(&sensorData, 0, sizeof(sensorData));
+  // Check for WiFi module
+  if (WiFi.status() == WL_NO_MODULE) {
+    Serial.println(" Communication with WiFi module failed!");
+    while (true)
+  ; 
+  }
+  Serial.print(" Connecting to WiFi: ");  // Connect to WiFi
+  Serial.println(ssid);
+  status = WiFi.begin(ssid, pass);
+  delay(1000);
+  while (status != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+    status = WiFi.status();
+  }
+  Serial.println("\n WiFi Connected!");
+  printWifiStatus();
+  // Setup web server routes
+  server.on("/", HTTP_GET, handleRoot);
+  server.on("/update", HTTP_GET, [](AsyncWebServerRequest *request) {
+    String message = "Sensor Settings\n\n";
+    message += "Available endpoints:\n";
+    message += "/ - Main sensor monitoring page\n";
+    message += "/read - Read all sensors (JSON format)\n";
+    message += "/soil - Read soil moisture only\n";
+    message += "/light - Read light sensor only\n";
+    message += "/motion - Read motion sensor only\n";
+    message += "/sound - Read sound sensor only\n";
+    request->send(200, "text/plain", message);
+});
+  server.on("/read", HTTP_GET, [](AsyncWebServerRequest *request) {
+    readAllSensors();
+    String json = "{";
+    json += "\"soil_moisture\":{\"value\":" + String(sensorData.soilMoistureValue) + ",\"status\":\"" + sensorData.soilMoistureStatus + "\"},";
+    json += "\"light\":{\"value\":" + String(sensorData.lightValue) + ",\"status\":\"" + sensorData.lightStatus + "\"},";
+    json += "\"motion\":{\"detected\":" + String(sensorData.motionDetected) + ",\"status\":\"" + sensorData.motionStatus + "\"},";
+    json += "\"sound\":{\"value\":" + String(sensorData.soundLevel) + ",\"status\":\"" + sensorData.soundStatus + "\"}";
+    json += "}";
+    request->send(200, "application/json", json);
+  }); 
+  server.on("/soil", HTTP_GET, [](AsyncWebServerRequest *request) {
+    readSoilMoisture();
+    String json = "{\"soil_moisture\":" + String(sensorData.soilMoistureValue) + ",\"status\":\"" + sensorData.soilMoistureStatus + "\"}";
+    request->send(200, "application/json", json);
+  }); 
+  server.on("/light", HTTP_GET, [](AsyncWebServerRequest *request) {
+    readLightSensor();
+    String json = "{\"light\":" + String(sensorData.lightValue) + ",\"status\":\"" + sensorData.lightStatus + "\"}";
+    request->send(200, "application/json", json);
+}); 
+  server.on("/motion", HTTP_GET, [](AsyncWebServerRequest *request) {
+    readMotionSensor();
+    String json = "{\"motion\":" + String(sensorData.motionDetected) + ",\"status\":\"" + sensorData.motionStatus + "\"}";
+    request->send(200, "application/json", json);
+  }); 
+  server.on("/sound", HTTP_GET, [](AsyncWebServerRequest *request) {
+    readSoundSensor();
+    String json = "{\"sound\":" + String(sensorData.soundLevel) + ",\"status\":\"" + sensorData.soundStatus + "\"}";
+    request->send(200, "application/json", json);
+  }); 
+  server.onNotFound(handleNotFound);
+  server.begin();
+  Serial.print(" Web server started at: ");
+  Serial.println(WiFi.localIP());
+  readAllSensors();    // Initial sensor reading
+}
+void heartBeatPrint() {  // Heartbeat function
+  static int num = 1;
+  static unsigned long lastSensorRead = 0;
+  Serial.print(".");
+  if (num == 80) {
+    Serial.println();
+    num = 1;
+  }
+ else if (num++ % 10 == 0) {
+    Serial.print(" ");
+  }
+  // Read sensors every 2 seconds
+  if (millis() - lastSensorRead > 2000) {
+    readAllSensors();
+    lastSensorRead = millis();
+  }
+}
+void loop() {    // Main loop
+  heartBeatPrint();
+  delay(100);
+}
